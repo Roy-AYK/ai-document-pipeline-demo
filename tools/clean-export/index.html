@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Clean Export</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-block">
+      <div class="brand">Clean Export</div>
+      <div class="brand-sub">Bucket · validate · export</div>
+    </div>
+    <div class="topbar-right">
+      <nav>
+        <a href="/">Pipeline</a>
+        <a href="/tools/schema-builder/">Schema</a>
+        <a href="/sample/fake_extraction_raw.xlsx">Raw sample</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <h1>Clean extraction rows</h1>
+      <p class="lead">
+        Split <code>sample/fake_extraction_raw.xlsx</code> into
+        ok / null_date / null_amount / error, then write CSV + cleaned.xlsx
+        under <code>data/exports/</code>.
+      </p>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">Actions</h2>
+        <span class="meta">Uses sample fixtures</span>
+      </div>
+      <div class="toolbar">
+        <button type="button" id="preview">Preview buckets</button>
+        <button type="button" id="run" class="secondary">Run export</button>
+      </div>
+      <pre id="out" class="panel" style="margin-top:1rem">{}</pre>
+    </section>
+  </main>
+
+  <script>
+    document.getElementById("preview").onclick = async () => {
+      const res = await fetch("/api/clean-export/preview");
+      document.getElementById("out").textContent = JSON.stringify(await res.json(), null, 2);
+    };
+    document.getElementById("run").onclick = async () => {
+      const res = await fetch("/api/clean-export/run", { method: "POST" });
+      document.getElementById("out").textContent = JSON.stringify(await res.json(), null, 2);
+    };
+  </script>
+</body>
+</html>

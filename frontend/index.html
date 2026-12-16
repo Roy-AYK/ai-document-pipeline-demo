@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Document Pipeline</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-block">
+      <div class="brand">Document Pipeline</div>
+      <div class="brand-sub">OCR → Ollama extract → review → PostgreSQL</div>
+    </div>
+    <div class="topbar-right">
+      <span id="ollamaPill" class="pill warn">Checking Ollama…</span>
+      <nav>
+        <a href="/tools/schema-builder/">Schema</a>
+        <a href="/tools/clean-export/">Clean export</a>
+        <a href="/sample/fake_catalogue.pdf" target="_blank" rel="noopener">Sample PDF</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="hero">
+      <h1>Supplier catalogue extraction</h1>
+      <p class="lead">
+        Upload a PDF: OCR lines and coordinates are saved to PostgreSQL immediately,
+        then <code>llama3.2</code> structures products. Confirm writes extraction rows with bbox columns.
+      </p>
+    </div>
+
+    <div class="steps" aria-hidden="true">
+      <div class="step"><span class="n">01</span><span class="t">Upload PDF</span></div>
+      <div class="step"><span class="n">02</span><span class="t">OCR + LLM</span></div>
+      <div class="step"><span class="n">03</span><span class="t">Review rows</span></div>
+      <div class="step"><span class="n">04</span><span class="t">Confirm save</span></div>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">Extract</h2>
+        <span class="meta">Postgres · Ollama localhost:11434</span>
+      </div>
+
+      <label class="dropzone" id="dropzone" for="file">
+        <strong>Drop a PDF here, or click to browse</strong>
+        <span>Try <code>sample/fake_catalogue.pdf</code> for a quick demo</span>
+        <div class="file-name" id="fileLabel">No file selected</div>
+        <input type="file" id="file" accept=".pdf,application/pdf" />
+      </label>
+
+      <div class="toolbar">
+        <button type="button" id="extract">Run extract</button>
+        <button type="button" id="confirm" class="secondary" disabled>Confirm save</button>
+        <button type="button" id="reload" class="ghost">Reload saved</button>
+        <button type="button" id="clear" class="ghost">Clear DB</button>
+      </div>
+      <div id="msg" class="status">Select a PDF to begin.</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">Review</h2>
+        <span class="meta" id="rowMeta">0 rows</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data">
+          <thead>
+            <tr>
+              <th>Name</th><th>SKU</th><th>Watt</th><th>Price</th><th>Currency</th><th>BBox (page,x0,y0,x1,y1)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+        <div id="empty" class="empty">Extracted products and bounding boxes will appear here for editing.</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 class="section-title">Saved extractions</h2>
+        <span class="meta">PostgreSQL · extractions</span>
+      </div>
+      <pre id="saved" class="panel">[]</pre>
+    </section>
+  </main>
+
+  <script>
+    let products = [];
+    let documentId = null;
+
+    function setStatus(text, kind) {
+      const el = document.getElementById("msg");
+      el.className = "status" + (kind ? " " + kind : "");
+      el.innerHTML = text;
+    }
+
+    function render() {
+      const tb = document.getElementById("tbody");
+      const empty = document.getElementById("empty");
+      const confirmBtn = document.getElementById("confirm");
+      tb.innerHTML = "";
+      document.getElementById("rowMeta").textContent = products.length + " row" + (products.length === 1 ? "" : "s");
+      confirmBtn.disabled = products.length === 0 || !documentId;
+      empty.style.display = products.length ? "none" : "block";
+
+      products.forEach((p, i) => {
+        const tr = document.createElement("tr");
+        ["name", "sku", "watt", "price", "currency"].forEach((k) => {
+          const td = document.createElement("td");
+          const inp = document.createElement("input");
+          inp.value = p[k] ?? "";
+          inp.addEventListener("input", () => {
+            products[i][k] = k === "watt" || k === "price" ? Number(inp.value) : inp.value;
+          });
+          td.appendChild(inp);
+          tr.appendChild(td);
+        });
+        const bboxTd = document.createElement("td");
+        const bboxInp = document.createElement("input");
+        bboxInp.value = formatBbox(p.bbox);
+        bboxInp.placeholder = "1,0,0,0,0";
+        bboxInp.addEventListener("input", () => {
+          products[i].bbox = parseBbox(bboxInp.value);
+        });
+        bboxTd.appendChild(bboxInp);
+        tr.appendChild(bboxTd);
+        tb.appendChild(tr);
+      });
+    }
+
+    function formatBbox(b) {
+      if (!b) return "";
+      return [b.page, b.x0, b.y0, b.x1, b.y1].join(",");
+    }
+
+    function parseBbox(raw) {
+      const parts = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length !== 5) return null;
+      const nums = parts.map(Number);
+      if (nums.some((n) => Number.isNaN(n))) return null;
+      return { page: nums[0], x0: nums[1], y0: nums[2], x1: nums[3], y1: nums[4] };
+    }
+
+    async function loadSaved() {
+      const res = await fetch("/api/products");
+      const data = await res.json();
+      document.getElementById("saved").textContent = JSON.stringify(data.products, null, 2);
+    }
+
+    async function refreshOllama() {
+      const pill = document.getElementById("ollamaPill");
+      try {
+        const res = await fetch("/api/ollama/status");
+        const data = await res.json();
+        if (data.ok) {
+          pill.className = "pill ok";
+          pill.textContent = "Ollama · " + data.model;
+        } else if (data.reachable && !data.has_model) {
+          pill.className = "pill warn";
+          pill.textContent = "Pull llama3.2";
+        } else {
+          pill.className = "pill err";
+          pill.textContent = "Ollama offline";
+        }
+      } catch {
+        pill.className = "pill err";
+        pill.textContent = "Ollama offline";
+      }
+    }
+
+    const fileInput = document.getElementById("file");
+    const dropzone = document.getElementById("dropzone");
+    const fileLabel = document.getElementById("fileLabel");
+
+    function showFileName() {
+      const f = fileInput.files[0];
+      fileLabel.textContent = f ? f.name : "No file selected";
+    }
+    fileInput.addEventListener("change", showFileName);
+
+    ["dragenter", "dragover"].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.add("drag");
+      });
+    });
+    ["dragleave", "drop"].forEach((ev) => {
+      dropzone.addEventListener(ev, (e) => {
+        e.preventDefault();
+        dropzone.classList.remove("drag");
+      });
+    });
+    dropzone.addEventListener("drop", (e) => {
+      const files = e.dataTransfer.files;
+      if (files && files[0]) {
+        fileInput.files = files;
+        showFileName();
+      }
+    });
+
+    document.getElementById("extract").onclick = async () => {
+      const f = fileInput.files[0];
+      if (!f) {
+        setStatus("Choose a PDF first (sample/fake_catalogue.pdf works).", "err");
+        return;
+      }
+      const btn = document.getElementById("extract");
+      btn.disabled = true;
+      setStatus('<span class="spinner"></span>Running OCR + Ollama — this can take a minute…', "busy");
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        const res = await fetch("/api/extract", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          setStatus(typeof data.detail === "string" ? data.detail : "Extract failed", "err");
+          return;
+        }
+        products = data.products || [];
+        documentId = data.document_id;
+        const ocrN = data.ocr_line_count || 0;
+        setStatus(
+          "document_id=" + documentId + " · saved " + ocrN + " OCR lines · "
+          + products.length + " products. Review, then Confirm save.",
+          "ok"
+        );
+        render();
+      } catch (e) {
+        setStatus(String(e), "err");
+      } finally {
+        btn.disabled = false;
+        refreshOllama();
+      }
+    };
+
+    document.getElementById("confirm").onclick = async () => {
+      if (!documentId) {
+        setStatus("Run extract first so a document_id exists.", "err");
+        return;
+      }
+      const res = await fetch("/api/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ document_id: documentId, products, source: "ocr_llm" }),
+      });
+      const data = await res.json();
+      setStatus(
+        res.ok ? "Saved " + data.saved + " extraction(s) for document " + data.document_id + "." : (data.detail || "Save failed"),
+        res.ok ? "ok" : "err"
+      );
+      await loadSaved();
+    };
+
+    document.getElementById("reload").onclick = loadSaved;
+    document.getElementById("clear").onclick = async () => {
+      await fetch("/api/products", { method: "DELETE" });
+      documentId = null;
+      products = [];
+      render();
+      setStatus("Database cleared.", "ok");
+      await loadSaved();
+    };
+
+    render();
+    loadSaved();
+    refreshOllama();
+  </script>
+</body>
+</html>
