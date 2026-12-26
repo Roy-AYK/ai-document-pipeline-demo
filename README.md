@@ -1,5 +1,7 @@
 # ai-document-pipeline-demo
 
+> **已合併：** 呢個 repo 已併入 [Roy-AYK/document-ai-platform](https://github.com/Roy-AYK/document-ai-platform)。請用新 repo 做 HITL pipeline、RAG 同 Docker Compose。
+
 OCR → Ollama (`llama3.2`) extract → **human review** → confirm → **PostgreSQL**  
 （`documents`、`ocr_lines` 含座標、`extractions` 含座標）
 
